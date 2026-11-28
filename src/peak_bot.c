@@ -361,94 +361,90 @@ U0 memory_reader(U0) {
     #define WIN_W 1400
     #define WIN_H 800
 
+    U32 w = WIN_W, h = WIN_H;
+
     typedef struct {
         U64 *w;
         U16 h;
-    } Visualization;
+    } Vis;
 
-    Visualization vis;
+    Vis vis;
 
-    U0 visualization_recursion(atomic_MemoryNode *node, U16 depth) {
-        if (depth + 1 > vis.h) {
-            vis.h++;
-            vis.w = realloc(vis.w, vis.h * sizeof(U64));
+    Camera2D cam = {
+        .zoom = 1.0f,
+        .target.x = -(WIN_W/2),
+        .target.y = -(WIN_H/2)
+    };
+
+    U0 handle_cam_movement(U0) {
+        if (
+            IsMouseButtonDown(MOUSE_BUTTON_LEFT) ||
+            IsMouseButtonDown(MOUSE_BUTTON_RIGHT)
+        ) {
+            Vector2 delta = GetMouseDelta();
+            cam.target.x -= delta.x / cam.zoom;
+            cam.target.y -= delta.y / cam.zoom;
+        }
+        float wheel = GetMouseWheelMove();
+        if (wheel != 0.0f) {
+            Vector2 mouse = GetMousePosition();
+            Vector2 before = GetScreenToWorld2D(mouse, cam);
+            cam.zoom *= 1.0f + wheel * 0.1f;
+            cam.zoom = Clamp(cam.zoom, 0.1f, 10.0f);
+            Vector2 after = GetScreenToWorld2D(mouse, cam);
+            cam.target.x += before.x - after.x;
+            cam.target.y += before.y - after.y;
+        }
+        if (IsWindowResized()) {
+            w = GetScreenWidth();
+            h = GetScreenHeight();
         }
     }
 
-    U0 visualize(U0) {
-        typedef struct {
-            atomic_MemoryNode *node;
-            float x, y, span;
-            float parent_x, parent_y;
-            U16 depth;
-        } DrawItem;
+    U0 build_visualization_recursion(atomic_MemoryNode *node, U16 depth, Vis *new) {
+        if (depth + 1 > vis.h) {
+            vis.h++;
+            vis.w = realloc(vis.w, vis.h * sizeof(*vis.w));
+            MemoryNode n = atomic_load(node);
+            for (U64 i = 0; i < n.branch_count; i++) {
+                atomic_MemoryNode *b = &((atomic_MemoryNode *)n.branches)[i];
+                build_visualization_recursion(b, depth + 1, new);
+            }
+        }
+    }
 
+    U0 build_visualization(U0) {
+        Vis new = {.h = vis.h, .w = calloc(vis.h, sizeof(*vis.w))};
+        build_visualization_recursion(&research_memory, 0, &new);
+        if (vis.w != NULL) free(vis.w);
+        vis = new;
+    }
+
+    U0 draw_visualization_recursion(atomic_MemoryNode *node, U16 depth) {
+        BeginDrawing();
+        ClearBackground(BLACK);
+        BeginMode2D(cam);
+
+
+
+        EndMode2D();
+        EndDrawing();
+    }
+
+    U0 visualize(U0) {
         InitWindow(WIN_W, WIN_H, "chess research memory");
         SetTargetFPS(30);
         while (!WindowShouldClose()) {
             memory_reader();
-            BeginDrawing();
-            ClearBackground(RAYWHITE);
-            DrawText("Research memory tree (depth limited)", 20, 18, 20, DARKGRAY);
-
-            U64 capacity = 256, top = 0, drawn = 0;
-            DrawItem *stack = malloc(capacity * sizeof(DrawItem));
-            if (stack != NULL) {
-                stack[top++] = (DrawItem){
-                    .node = &research_memory,
-                    .x = WIN_W / 2.0f,
-                    .y = 70.0f,
-                    .span = WIN_W - 40.0f
-                };
-                while (top > 0 && drawn < 5000) {
-                    DrawItem item = stack[--top];
-                    MemoryNode n = atomic_load(item.node);
-                    if (item.depth > 0) {
-                        DrawLine(item.parent_x, item.parent_y, item.x, item.y, LIGHTGRAY);
-                    }
-                    Color color = n.outcome == WINNING ? GREEN :
-                        n.outcome == LOSING ? RED :
-                        n.outcome == DRAW ? BLUE : GRAY;
-                    DrawCircle((int)item.x, (int)item.y, 9, color);
-                    char label[48];
-                    snprintf(label, sizeof(label), "%u / %u", n.outcome, n.result_count);
-                    DrawText(label, (int)item.x + 11, (int)item.y - 7, 12, DARKGRAY);
-                    drawn++;
-
-                    if (item.depth >= 8 || n.branches == NULL || n.branch_count == 0) continue;
-                    float child_y = item.y + 76.0f;
-                    float child_span = item.span / n.branch_count;
-                    for (U8 i = 0; i < n.branch_count; i++) {
-                        if (top == capacity) {
-                            capacity *= 2;
-                            DrawItem *grown = realloc(stack, capacity * sizeof(DrawItem));
-                            if (grown == NULL) break;
-                            stack = grown;
-                        }
-                        float child_x = item.x - item.span / 2.0f + child_span * (i + 0.5f);
-                        stack[top++] = (DrawItem){
-                            .node = &((atomic_MemoryNode *)n.branches)[i],
-                            .x = child_x,
-                            .y = child_y,
-                            .span = child_span,
-                            .parent_x = item.x,
-                            .parent_y = item.y,
-                            .depth = item.depth + 1
-                        };
-                    }
-                }
-                free(stack);
-            }
-            DrawText("? unknown   blue draw   green winning   red losing", 20, WIN_H - 30, 16, DARKGRAY);
-            EndDrawing();
+            handle_cam_movement();
+            build_visualization();
+            draw_visualization_recursion(&research_memory, 0);
         }
         CloseWindow();
         exit(0);
     }
 
-    int main() {
-        visualize();
-    }
+    int main() { visualize(); return 0; }
 #endif
 
 U8 get_bot_move(const Game *game, RecursionArgs *args) {
